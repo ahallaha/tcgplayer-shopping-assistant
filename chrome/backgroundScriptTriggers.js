@@ -1,8 +1,10 @@
 export function fetchSellerData(url, item, sellerName, processSellerData) {
   chrome.runtime.sendMessage(
     { contentScriptQuery: "queryState", url },
-    (html) => {
-      processSellerData(html, item, sellerName)
+    (location) => {
+      if (!chrome.runtime.lastError) {
+        processSellerData(location, item, sellerName)
+      }
     }
   )
 }

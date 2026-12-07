@@ -11,14 +11,14 @@ const cartSectionSelector = "section.tab-content.non-direct-package"
 // Used for checking if items from individual sellers in cart have been displayed
 // and for reading and modifying individual seller name text in cart
 const shippedBySellerSelector = '[data-testid="linkPackageSellerName"]'
-// Used to get seller location
-const sellerLocationSelector = ".sellerInfo"
 // Used to add seller location in product list
 const sellerInfoInProductListSelector = ".seller-info"
 
 let undesired = []
 let preferred = []
 let storageLocations = {}
+let settingsLoaded = 0
+const pendingLocations = new WeakMap()
 
 get("preferred", (result) => {
   if (result && result.preferred) {
@@ -27,6 +27,8 @@ get("preferred", (result) => {
       .map(cleanupSellerName)
       .filter(Boolean)
   }
+  settingsLoaded++
+  createObserver()
 })
 
 get("undesired", (result) => {
@@ -36,12 +38,22 @@ get("undesired", (result) => {
       .map(cleanupSellerName)
       .filter(Boolean)
   }
+  settingsLoaded++
+  createObserver()
 })
 
 get("locations", (result) => {
   if (result && result.locations) {
     storageLocations = result.locations
+    // Older versions cached failed lookups as Direct.
+    for (const sellerName in storageLocations) {
+      if (storageLocations[sellerName] === "Location: Direct") {
+        delete storageLocations[sellerName]
+      }
+    }
   }
+  settingsLoaded++
+  createObserver()
 })
 
 onChanged((payload, _) => {
@@ -50,74 +62,61 @@ onChanged((payload, _) => {
   }
 })
 
-const mainObserver = new MutationObserver((_, __) => {
+const mainObserver = new MutationObserver(flagItems)
+
+function flagItems() {
+  // Our own label changes should not trigger another pass.
+  mainObserver.disconnect()
+
   if (window.location.href.includes("tcgplayer.com/product")) {
-    productObserver.observe(document, {
-      childList: true,
-      subtree: true,
-    })
+    flagProductItems(document.querySelectorAll(productDetailsSelector))
   }
 
   if (window.location.href.includes("tcgplayer.com/cart")) {
-    cartObserver.observe(document, {
-      childList: true,
-      subtree: true,
-    })
+    flagCartItems(document.querySelectorAll(cartSectionSelector))
   }
-})
 
-const productObserver = new MutationObserver((_, __) => {
-  const details = document.querySelectorAll(productDetailsSelector)
-
-  if (details.length > 0) {
-    flagProductItems(details)
-  }
-})
-
-const cartObserver = new MutationObserver((_, __) => {
-  const indvSellerItems = Array.from(
-    document.querySelectorAll(cartSectionSelector)
-  )
-
-  // Need to check for textContent to make sure elements are hydrated
-  if (indvSellerItems.length > 0 && indvSellerItems[0].textContent) {
-    flagCartItems(indvSellerItems)
-    cartObserver.disconnect()
-  }
-})
-
-function createObserver() {
   mainObserver.observe(document, {
     childList: true,
     subtree: true,
   })
 }
 
+function createObserver() {
+  if (settingsLoaded === 3) {
+    flagItems()
+  }
+}
+
 window.onload = createObserver
 
 function flagProductItems(details) {
   for (let item of details) {
-    // get good/bad sellers
-    const sellerName = item.querySelector(
-      sellerNameInProductListSelector
-    ).textContent
+    const sellerNameElem = item.querySelector(sellerNameInProductListSelector)
+    if (!sellerNameElem || !sellerNameElem.textContent.trim()) {
+      continue
+    }
 
+    // get good/bad sellers
+    const sellerName = sellerNameElem.textContent.replace(/^[✔❌]\s*/, "").trim()
+
+    item.classList.remove("seller-non-grata", "super-seller")
     if (undesired.includes(cleanupSellerName(sellerName))) {
       item.classList.add("seller-non-grata")
-      item.querySelector(
-        sellerNameInProductListSelector
-      ).textContent = `❌ ${sellerName} `
+      sellerNameElem.textContent = `❌ ${sellerName} `
     } else if (preferred.includes(cleanupSellerName(sellerName))) {
       item.classList.add("super-seller")
-      item.querySelector(
-        sellerNameInProductListSelector
-      ).textContent = `✔ ${sellerName} `
+      sellerNameElem.textContent = `✔ ${sellerName} `
     }
 
     // get seller state
-    if (!storageLocations || !storageLocations[sellerName]) {
-      const sellerNameElem = item.querySelector(sellerNameInProductListSelector)
-      if (sellerNameElem) {
+    if (!storageLocations[sellerName]) {
+      if (sellerNameElem.href && pendingLocations.get(item) !== sellerName) {
+        const oldLocation = item.querySelector(".location")
+        if (oldLocation) {
+          oldLocation.remove()
+        }
+        pendingLocations.set(item, sellerName)
         fetchSellerData(
           sellerNameElem.href,
           item,
@@ -129,16 +128,18 @@ function flagProductItems(details) {
       addSellerLocation(item, storageLocations[sellerName])
     }
   }
-
-  productObserver.disconnect()
 }
 
 // Note: Direct sellers are no longer listed alongside their direct items in your cart
 function flagCartItems(indvSellerItems) {
   for (let item of indvSellerItems) {
     const sellerLabel = item.querySelector(shippedBySellerSelector)
-    const sellerName = sellerLabel.textContent
+    if (!sellerLabel || !sellerLabel.textContent.trim()) {
+      continue
+    }
+    const sellerName = sellerLabel.textContent.replace(/^[✔❌]\s*/, "").trim()
 
+    item.classList.remove("seller-non-grata", "super-seller")
     if (undesired.includes(cleanupSellerName(sellerName))) {
       item.classList.add("seller-non-grata")
       sellerLabel.textContent = `❌${sellerName}`
@@ -153,32 +154,37 @@ function cleanupSellerName(rawName) {
   return rawName.trim().toLowerCase()
 }
 
-function processSellerData(html, item, sellerName) {
-  const location = extractSellerLocation(html)
-  addSellerLocation(item, location)
+function processSellerData(location, item, sellerName) {
+  // Keep failed lookups marked so page mutations do not retry them.
+  if (!location) {
+    return
+  }
   storageLocations[sellerName] = location
   set({ locations: storageLocations })
-}
-
-function extractSellerLocation(html) {
-  const doc = document.createElement("html")
-  doc.innerHTML = html
-  const sellerInfo = doc.querySelector(sellerLocationSelector)
-  let location = "Location: Direct"
-  if (sellerInfo) {
-    location = Array.from(sellerInfo.childNodes).filter(
-      (node) => node.nodeName.toUpperCase() === "P"
-    )[1].textContent
+  if (pendingLocations.get(item) === sellerName) {
+    pendingLocations.delete(item)
+    const sellerNameElem = item.querySelector(sellerNameInProductListSelector)
+    if (
+      sellerNameElem &&
+      sellerNameElem.textContent.replace(/^[✔❌]\s*/, "").trim() === sellerName
+    ) {
+      addSellerLocation(item, location)
+    }
   }
-
-  return location
 }
 
 function addSellerLocation(item, location) {
-  if (!item.querySelector(".location")) {
-    const t = document.createElement("span")
-    t.textContent = location
-    t.classList = ["location"]
-    item.querySelector(sellerInfoInProductListSelector).appendChild(t)
+  const sellerInfo = item.querySelector(sellerInfoInProductListSelector)
+  if (!sellerInfo) {
+    return
+  }
+  let label = sellerInfo.querySelector(".location")
+  if (!label) {
+    label = document.createElement("span")
+    label.className = "location"
+    sellerInfo.appendChild(label)
+  }
+  if (label.textContent !== location) {
+    label.textContent = location
   }
 }
