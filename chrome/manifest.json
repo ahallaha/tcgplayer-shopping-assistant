@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "TCGplayer Shopping Assistant",
   "description": "An extension for flagging good (and bad) sellers on TCGplayer",
-  "version": "3.2.3",
+  "version": "3.3.0",
   "content_scripts": [
     {
       "js": ["main.min.js"],
@@ -18,7 +18,7 @@
     "https://infinite-api.tcgplayer.com/sm/seller/*"
   ],
   "icons": {
-    "32": "./icons/icon-32.png"
+    "32": "icons/icon-32.png"
   },
   "background": {
     "service_worker": "backgroundScript.js"

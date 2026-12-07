@@ -141,15 +141,36 @@ jobs:
         with:
           name: chrome-dist.zip
           path: ./
-      - name: publish chrome extension
-        uses: Klemensas/chrome-extension-upload-action@master
-        with:
-          refresh-token: ${{ secrets.CHROME_REFRESH_TOKEN }}
-          client-id: ${{ secrets.CHROME_CLIENT_ID }}
-          client-secret: ${{ secrets.CHROME_CLIENT_SECRET }}
-          file-path: "./chrome-dist.zip"
-          app-id: "mhdggnlkeihohoglnbhhmcleflegjnee"
-          publish: false
+      - name: Upload Chrome extension draft
+        shell: bash
+        env:
+          CHROME_REFRESH_TOKEN: ${{ secrets.CHROME_REFRESH_TOKEN }}
+          CHROME_CLIENT_ID: ${{ secrets.CHROME_CLIENT_ID }}
+          CHROME_CLIENT_SECRET: ${{ secrets.CHROME_CLIENT_SECRET }}
+          CHROME_EXTENSION_ID: "mhdggnlkeihohoglnbhhmcleflegjnee"
+        run: |
+          token=$(curl --silent --show-error --fail \
+            --data-urlencode "client_id=$CHROME_CLIENT_ID" \
+            --data-urlencode "client_secret=$CHROME_CLIENT_SECRET" \
+            --data-urlencode "refresh_token=$CHROME_REFRESH_TOKEN" \
+            --data-urlencode "grant_type=refresh_token" \
+            https://oauth2.googleapis.com/token | jq -er '.access_token // empty')
+          echo "::add-mask::$token"
+
+          # Print Google's response, including itemError when uploadState is FAILURE.
+          response_file="$RUNNER_TEMP/chrome-upload-response.json"
+          curl --silent --show-error --fail-with-body \
+            --header "Authorization: Bearer $token" \
+            --header "x-goog-api-version: 2" \
+            --request PUT \
+            --upload-file ./chrome-dist.zip \
+            "https://www.googleapis.com/upload/chromewebstore/v1.1/items/$CHROME_EXTENSION_ID" \
+            | tee "$response_file"
+
+          if ! jq -e '.uploadState == "SUCCESS" or .uploadState == "IN_PROGRESS"' "$response_file" > /dev/null; then
+            echo "::error::Chrome Web Store rejected the upload. See the response above."
+            exit 1
+          fi
   publish_firefox_extension:
     needs: build
     if: needs.build.outputs.should_create == 'true'
